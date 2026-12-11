@@ -5,35 +5,35 @@ Origin: UVie Project
 Label: UVie
 Suite: stable
 Codename: stable
-Date: Sun, 22 Nov 2026 01:37:39 UTC
+Date: Fri, 11 Dec 2026 11:56:37 UTC
 Architectures: amd64
 Components: main
 Description: UVie Vietnamese IME for Linux
 MD5Sum:
- 3bf3a5e67bb064e4ef103fd2f414b686 2707 main/binary-amd64/Packages
- e1d12fa5275abdd58ee097729cceb6ac 1028 main/binary-amd64/Packages.gz
+ 71c994424989f336ec1b9ac483406270 2717 main/binary-amd64/Packages
+ bf8fd105f2d336adb4955a96f6e9569c 1036 main/binary-amd64/Packages.gz
  d7ad37429d163262cf3dec050ffdccc3 128 main/binary-amd64/Release
 SHA1:
- a944be18348ab115583153c7ab64a4418676c3a1 2707 main/binary-amd64/Packages
- 4cac9bcee9780cabf0ed1b4544b794ffe8c6548f 1028 main/binary-amd64/Packages.gz
+ 50b7233e567d3950eeeb65cb5a52ad6bcb73c480 2717 main/binary-amd64/Packages
+ 6106862bf88f6fb1b890af06541b666732abb5bc 1036 main/binary-amd64/Packages.gz
  621e5a83c923b014eaa5f4377a8b405760b7c481 128 main/binary-amd64/Release
 SHA256:
- f9ed803338109ab856e1a53cd28ccdbe8717d83350d6047a25b95a1597c52b24 2707 main/binary-amd64/Packages
- 33e1ccdaff7025b18e3e56bcdd6dec1abd09fa7d92563ba16755c32ca6ab20e7 1028 main/binary-amd64/Packages.gz
+ 79ba154de3fea4223c87da6207ab2fadf8de897484b8830a786cb4ca7acc1df5 2717 main/binary-amd64/Packages
+ 59daf3c17b33f69fc8e4f61ab6ec75789e17b94f5b59edc239344c49e8aaffe7 1036 main/binary-amd64/Packages.gz
  4353b6272bd77dd18257ef62698caaccfae976c141c1fd85c4bb265c700a161d 128 main/binary-amd64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEWWZeVevrRhRZgZNKFSQ+7AhQ3p8FAmsCR2MACgkQFSQ+7AhQ
-3p+zMw/+PV0VGUOXSseNTOIaSb17Cn5xILfEYhwcntMzvlo+m1laI8XOk86ARP+u
-qe9zfYQoowB71/DZZ5i+Xp2hhTRHlZihzjXJY0FpuYrR4RkFXYLzvvaX2c7v3bPL
-iOjIWcmi5NPOupmG38LKBF5/9KUJXnQ1679CypN8Ob/C7OUKrhmLlQMzPWSFXhCY
-lLJxiU3BOLsgQgh3er7hCudzQRO/Tw9ud85pcMGZJKjPx0itZT0J+udVAUmlJNmf
-dJ/ChNR+hc2DHp+DBoZ2hxxn0vf3WuDAVOtkujwKlZF8G5K/RkDAxoSjWFKnvzBd
-HNnAcoEwcbiLVahVHepaQhkDArEnfkAd1aFW8/0+dFq/x7mcNcn+bLetv6bhOmTm
-tDWRlR3SavShyMdc2hHCZpsEOY0LGQskeCry6bIudBoEm2EqaYnxE5i67nuX/BJn
-3yByXTFDBW+tJumwkraG5tLNqPVGALo7ZYsrDIN0UcggxqYnztb3vJVd4El7yc6H
-6O7P+HCz41fFT+JD0Jr4RgWMnGl+D2ODPw6f4ToyPRJNRFGUk86KwyxEyELvSesG
-vNgwvboSWfv7as5k5ERx0awqB7cDGeOUX0DYI9fV16TsR79U2+rF1DC3G2EwGsa/
-IbZEpkwpOobEMkLazZ6zlO3JsJSqmk2V8ZI8LEUKC7UV2b/pBDo=
-=p/r7
+iQIzBAEBCgAdFiEEWWZeVevrRhRZgZNKFSQ+7AhQ3p8FAmsb5PUACgkQFSQ+7AhQ
+3p89Xg//UVXM2aLwrhtELf0EKpXfAN2jzjfHqZoywuNVFSc08kqqVn/ZVc3zO4bp
+mklV5P2l/lwocuMoJLg2yRdkxbIvPRPRLJKa80cgt1uQlkXwDufv2mNL5Qd3SyNb
+/TpxIxzeaLXeNvBIr6M5Rvbhoxxl75A06Lr662G7AVk3ahjgfM9g9/NJjJaiCSh7
+zgyiEzEoYaeL+7TkaqtrGiQ4ncHLSgik84EnEdALJVFi7F8GwUkUDNyYpiOz1hhY
+YvbOXXCqIVDrjNN2gT+wbYNa0xp98YX9P3yu9WD09/76Xw4O++PewhzKZyIWIX6i
+1oo2jDLiLn8lqRLmAjvGqu3kwokL8vpcVPkUof3U3W2wdhGgXfrjcc3sUgf/JkAi
+lqOZ5+fiwAlWiTElkasCDCmLtd9yMMKmv58nDcle1u2DsaCVzfogAUN/7KCcqxHm
+8dxExQ69YZxkdpIcYRwJ0/tUWb3wU9ktP1OXVwjA9dUm0/xosFKuXGOd0cMWhyN6
+xhORaxWZ//IorObaGLPD9sYE35YcRncBY51pOOosg/nCa7WUUyGiNiWpr9LPW+bq
+zh2mkThZRmZqCAsjf9xpF+jo75xvX+dXKvAV451MULutv96Rejh4+Dzsa5E+AAd8
+Pq/ttPyYsH7vnBlNo/VGYQ8wzxzy6+EPXS6P7L6SeUGFCsiZuVo=
+=YVZn
 -----END PGP SIGNATURE-----
