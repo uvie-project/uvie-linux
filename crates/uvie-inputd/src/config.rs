@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use serde::de::DeserializeOwned;
+
 /// `~/.config/uvie` honoring XDG_CONFIG_HOME.
 pub fn config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
@@ -53,16 +55,16 @@ impl FileWatch {
         }
     }
 
-    /// True when the file's mtime advanced since the last check.
-    pub fn changed(&mut self) -> bool {
-        let now = std::fs::metadata(&self.path)
-            .and_then(|m| m.modified())
-            .ok();
-        let changed = now.is_some() && now != self.last;
-        if now.is_some() {
-            self.last = now;
+    /// A writer can still be filling the file. Keep the live configuration
+    /// and retry the same timestamp until a complete document is available.
+    pub fn reload<T: DeserializeOwned>(&mut self) -> Option<T> {
+        let now = std::fs::metadata(&self.path).ok()?.modified().ok()?;
+        if self.last == Some(now) {
+            return None;
         }
-        changed
+        let value = serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()?;
+        self.last = Some(now);
+        Some(value)
     }
 }
 
@@ -70,6 +72,8 @@ impl FileWatch {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    use serde_json::Value;
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("uvie-config-test-{}-{name}", std::process::id()))
@@ -80,8 +84,8 @@ mod tests {
         let path = temp_path("quiet.json");
         std::fs::write(&path, "{}").unwrap();
         let mut w = FileWatch::new(path.clone());
-        assert!(!w.changed());
-        assert!(!w.changed());
+        assert!(w.reload::<Value>().is_none());
+        assert!(w.reload::<Value>().is_none());
         std::fs::remove_file(&path).ok();
     }
 
@@ -96,9 +100,9 @@ mod tests {
         let f = std::fs::File::options().write(true).open(&path).unwrap();
         f.set_modified(SystemTime::now() + Duration::from_secs(60))
             .unwrap();
-        assert!(w.changed());
+        assert_eq!(w.reload::<Value>().unwrap()["x"], 1);
         // The new mtime is latched: a second poll is quiet.
-        assert!(!w.changed());
+        assert!(w.reload::<Value>().is_none());
         std::fs::remove_file(&path).ok();
     }
 
@@ -106,10 +110,10 @@ mod tests {
     fn file_watch_missing_file_is_quiet() {
         let path = temp_path("missing.json");
         let mut w = FileWatch::new(path.clone());
-        assert!(!w.changed());
+        assert!(w.reload::<Value>().is_none());
         // A file appearing later still reports a change.
         std::fs::write(&path, "{}").unwrap();
-        assert!(w.changed());
+        assert!(w.reload::<Value>().is_some());
         std::fs::remove_file(&path).ok();
     }
 
@@ -119,7 +123,25 @@ mod tests {
         std::fs::write(&path, "{}").unwrap();
         let mut w = FileWatch::new(path.clone());
         std::fs::remove_file(&path).ok();
-        // `now` is None -> changed() stays false and `last` is not updated.
-        assert!(!w.changed());
+        assert!(w.reload::<Value>().is_none());
+    }
+
+    #[test]
+    fn incomplete_settings_do_not_reenable_typing_or_mask_the_completed_write() {
+        let path = temp_path("partial.json");
+        let mut watch = FileWatch::new(path.clone());
+        let timestamp = SystemTime::now() + Duration::from_secs(60);
+        let write = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(timestamp)
+                .unwrap();
+        };
+        write(r#"{"enabled":"#);
+        assert!(watch.reload::<uvie_core::Settings>().is_none());
+        write(r#"{"enabled":false}"#);
+        assert!(!watch.reload::<uvie_core::Settings>().unwrap().enabled);
+        std::fs::remove_file(path).ok();
     }
 }

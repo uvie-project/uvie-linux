@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
 use evdev::InputEvent;
@@ -38,14 +38,21 @@ const EV_KEY: u16 = 0x01;
 /// Restore the user's clipboard this long after the last flush — the app
 /// must have fetched the selection by then (espanso's trick).
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(400);
-/// Quiet time before a pending paste burst is flushed as one selection.
+const CLIPBOARD_READ_BUDGET: Duration = Duration::from_millis(40);
+/// Maximum time to accumulate text before flushing one selection.
 const PASTE_FLUSH_DELAY: Duration = Duration::from_millis(150);
+/// Only fast consecutive ASCII keys in X11 selection mode need a lookahead.
+/// A single press stays immediate; the hard paste deadline still applies.
+const BURST_GAP: Duration = Duration::from_millis(40);
 /// Extra margin after emitting Ctrl+V before we may set_text again
 /// (arboard/Wayland path only — on X11 we wait for the fetch itself).
 const PASTE_SETTLE: Duration = Duration::from_millis(60);
 /// How long `paste_owned` waits for the app to fetch the selection after
 /// Ctrl+V before giving up (keeps input flowing on a stuck/slow app).
 const PASTE_FETCH_WAIT: Duration = Duration::from_millis(250);
+// GTK can spend over 400 ms per Shift+Left in a long field. Give only
+// multi-character selections extra time, with a hard cap for stuck clients.
+const SELECTION_STEP: Duration = Duration::from_millis(500);
 /// Pause between key taps inside a burst. Multi-key plans (macro
 /// expansion, unicode hex, backspace runs) otherwise emit ~4 evdev
 /// events per tap in well under a millisecond — a 15-char expansion is
@@ -55,16 +62,39 @@ const PASTE_FETCH_WAIT: Duration = Duration::from_millis(250);
 /// forwarder). 1ms per tap keeps every reader fed.
 const TAP_PACING: Duration = Duration::from_millis(1);
 
-/// Clipboard state shared with the delayed-restore thread. The user's
-/// clipboard contents are captured ONCE per burst; `gen` serializes
-/// restores so only the last flush of a burst restores.
-#[derive(Default)]
-struct PasteState {
-    /// Clipboard contents before our first set_text (`None` = restored).
-    saved: Option<String>,
-    /// Bumped on every flush; a restore fires only if gen is unchanged
-    /// after the delay.
-    gen: u64,
+/// An unresponsive selection owner can block arboard for several seconds.
+/// Use one bounded reader, never one thread per keystroke. Each request
+/// has its own reply channel so a late result cannot enter a newer burst.
+struct ClipboardReader(SyncSender<SyncSender<Option<String>>>);
+
+impl ClipboardReader {
+    fn new() -> Option<Self> {
+        let (tx, rx) = mpsc::sync_channel::<SyncSender<Option<String>>>(1);
+        std::thread::Builder::new()
+            .name("uvie-clipboard".into())
+            .spawn(move || {
+                for reply in rx {
+                    let text = arboard::Clipboard::new()
+                        .and_then(|mut c| c.get_text())
+                        .ok();
+                    let _ = reply.send(text);
+                }
+            })
+            .ok()?;
+        Some(Self(tx))
+    }
+
+    fn read(&self, budget: Duration) -> Option<String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.0.try_send(tx).ok()?;
+        rx.recv_timeout(budget).ok()?
+    }
+}
+
+struct Restore {
+    saved: String,
+    pasted: String,
+    deadline: Instant,
 }
 
 pub struct Injector {
@@ -80,15 +110,16 @@ pub struct Injector {
     /// SelectionRequest fetches, so we can wait for the fetch before
     /// allowing the next set_text. `None` on Wayland / no DISPLAY.
     xsel: Option<crate::xsel::XSel>,
-    /// Accumulated non-ASCII text awaiting its single-burst paste.
+    target: Option<xcb::x::Window>,
+    /// Unsent text starting with a clipboard rewrite, including its ASCII tail.
     pending_paste: String,
+    /// Existing characters the next X11 paste will replace.
+    pending_erase: usize,
     paste_deadline: Option<Instant>,
-    paste_state: Arc<Mutex<PasteState>>,
-    /// We have owned CLIPBOARD at least once — after that, arboard's
-    /// synchronous `get_text` must never run again: it would send the
-    /// request to our own xsel window, servable only by this (blocked)
-    /// thread — a multi-second deadlock per flush.
-    took_selection: bool,
+    last_ascii: Option<Instant>,
+    ascii_deadline: Option<Instant>,
+    reader: Option<ClipboardReader>,
+    restore: Option<Restore>,
 }
 
 impl Injector {
@@ -103,10 +134,14 @@ impl Injector {
             chromium_app: false,
             clipboard: arboard::Clipboard::new().ok(),
             xsel: crate::xsel::XSel::connect(),
+            target: None,
             pending_paste: String::new(),
+            pending_erase: 0,
             paste_deadline: None,
-            paste_state: Arc::new(Mutex::new(PasteState::default())),
-            took_selection: false,
+            last_ascii: None,
+            ascii_deadline: None,
+            reader: None,
+            restore: None,
         })
     }
 
@@ -118,19 +153,30 @@ impl Injector {
         self.rewrite = rewrite;
     }
 
-    /// Whether a paste burst is waiting to be flushed (daemon should poll
-    /// sooner so the flush deadline is honored).
-    pub fn has_pending(&self) -> bool {
-        !self.pending_paste.is_empty()
+    /// Schedule both operations on the daemon thread so a stale restore
+    /// can never race with the start of the next paste.
+    pub fn paste_deadline(&self) -> Option<Instant> {
+        self.paste_deadline
+            .into_iter()
+            .chain(self.ascii_deadline)
+            .chain(self.restore.as_ref().map(|r| r.deadline))
+            .min()
     }
 
     /// Flush a pending paste burst if its quiet-time deadline elapsed.
-    /// Called from the daemon's housekeeping tick.
     pub fn flush_due(&mut self) {
-        if let Some(d) = self.paste_deadline {
-            if Instant::now() >= d {
-                self.flush_pending();
-            }
+        let now = Instant::now();
+        if self.paste_deadline.is_some_and(|d| now >= d)
+            || self.ascii_deadline.is_some_and(|d| now >= d)
+        {
+            self.flush_pending();
+        }
+        if self
+            .restore
+            .as_ref()
+            .is_some_and(|r| Instant::now() >= r.deadline)
+        {
+            self.restore_clipboard();
         }
     }
 
@@ -178,6 +224,27 @@ impl Injector {
     /// selects and then deletes, or the characters would stay selected and
     /// survive.
     pub fn apply_plan(&mut self, plan: &[uvie_core::InputAction]) {
+        // Editing a long field can leave whole words queued behind one
+        // slow selection. Cancel their intermediate spellings in memory
+        // rather than selecting them again in the application.
+        if let [uvie_core::InputAction::Text(text)] = plan {
+            if text.len() == 1
+                && text.as_bytes()[0].is_ascii_alphanumeric()
+                && self.effective_rewrite() == RewriteMode::SelectOverwrite
+                && self.uses_x11_paste()
+            {
+                self.queue_paste(text);
+                let now = Instant::now();
+                if self
+                    .last_ascii
+                    .replace(now)
+                    .is_none_or(|prev| now - prev >= BURST_GAP)
+                {
+                    self.ascii_deadline = None;
+                }
+                return;
+            }
+        }
         for (i, action) in plan.iter().enumerate() {
             let overwrites = plan[i + 1..]
                 .iter()
@@ -197,6 +264,24 @@ impl Injector {
         self.key(code, true);
         self.key(code, false);
         std::thread::sleep(TAP_PACING);
+    }
+
+    /// An app name is not a caret identity: two windows can share WM_CLASS.
+    /// Never merge a previous window's pending edit into this keystroke.
+    pub fn focus_changed(&mut self) -> bool {
+        let Some(window) = self.xsel.as_ref().and_then(|x| x.input_focus()) else {
+            return false;
+        };
+        if self.target == Some(window) {
+            return false;
+        }
+        self.target = Some(window);
+        self.pending_paste.clear();
+        self.pending_erase = 0;
+        self.paste_deadline = None;
+        self.ascii_deadline = None;
+        self.last_ascii = None;
+        true
     }
 
     /// Focused window is (or stopped being) a Chromium-based app.
@@ -220,17 +305,35 @@ impl Injector {
     /// replace; without it the selection is deleted explicitly.
     pub fn erase(&mut self, n: usize, overwrites: bool) {
         let mut n = n;
+        self.ascii_deadline = None;
         while n > 0 && !self.pending_paste.is_empty() {
             self.pending_paste.pop();
             n -= 1;
         }
-        if self.pending_paste.is_empty() {
+        if self.pending_paste.is_empty() && self.pending_erase == 0 {
             self.paste_deadline = None;
         }
+        // Keep an erase and its replacement together. An early Backspace
+        // would delete the old letter even if a focus change cancels paste.
+        if overwrites && self.uses_x11_paste() {
+            self.pending_erase += n;
+            return;
+        }
+        if n == 0 {
+            if self.pending_paste.is_empty() && self.pending_erase != 0 {
+                self.flush_pending();
+            }
+            return;
+        }
+        n += std::mem::take(&mut self.pending_erase);
+        self.flush_pending();
+        self.erase_visible(n, overwrites);
+    }
+
+    fn erase_visible(&mut self, n: usize, overwrites: bool) {
         if n == 0 {
             return;
         }
-        self.flush_pending();
         match self.effective_rewrite() {
             RewriteMode::Backspace => {
                 for _ in 0..n {
@@ -241,16 +344,24 @@ impl Injector {
                 // Shift+Left selects the chars; the following typed text
                 // overwrites the selection — workaround for fields that
                 // drop synthetic backspaces (Chromium omnibox).
-                self.key(KEY_LEFTSHIFT, true);
-                for _ in 0..n {
-                    self.tap(KEY_LEFT);
-                }
-                self.key(KEY_LEFTSHIFT, false);
+                self.select_left(n);
                 if !overwrites {
                     self.tap(KEY_DELETE);
                 }
             }
         }
+    }
+
+    fn uses_x11_paste(&self) -> bool {
+        self.xsel.is_some() && self.effective_mode() == InjectionMode::Clipboard
+    }
+
+    fn select_left(&mut self, n: usize) {
+        self.key(KEY_LEFTSHIFT, true);
+        for _ in 0..n {
+            self.tap(KEY_LEFT);
+        }
+        self.key(KEY_LEFTSHIFT, false);
     }
 
     /// Delete `n` characters right of the caret (mid-word edits).
@@ -263,7 +374,16 @@ impl Injector {
 
     /// Type a whole string (one diff suffix).
     pub fn type_str(&mut self, text: &str) {
-        if matches!(self.effective_mode(), InjectionMode::Clipboard) && !text.is_ascii() {
+        // An ASCII continuation can itself be rewritten by the next tone.
+        // Keep it in the same burst instead of spending a paste on every
+        // intermediate spelling. Plain ASCII still takes the keycode path.
+        if self.pending_erase != 0
+            || !self.pending_paste.is_empty()
+            || (!text.is_ascii() && self.effective_mode() == InjectionMode::Clipboard)
+            || (self.effective_rewrite() == RewriteMode::SelectOverwrite
+                && self.uses_x11_paste()
+                && text.bytes().all(|c| c.is_ascii_alphanumeric()))
+        {
             self.queue_paste(text);
             return;
         }
@@ -328,49 +448,72 @@ impl Injector {
         }
     }
 
-    /// Accumulate text into the pending paste burst; the burst is flushed
-    /// as ONE set_text+Ctrl+V after `PASTE_FLUSH_DELAY` of quiet or before
-    /// the next non-paste output.
+    /// A continuous stream must not keep pushing the deadline back.
     fn queue_paste(&mut self, text: &str) {
         self.pending_paste.push_str(text);
-        self.paste_deadline = Some(Instant::now() + PASTE_FLUSH_DELAY);
+        // Backspace can turn the buffered "ao" + f back into ASCII.
+        // Keep that intermediate spelling editable for a quick retype.
+        self.ascii_deadline = (self.effective_rewrite() == RewriteMode::SelectOverwrite
+            && self.pending_paste.is_ascii()
+            && self.xsel.is_some())
+        .then(|| Instant::now() + BURST_GAP);
+        self.paste_deadline
+            .get_or_insert_with(|| Instant::now() + PASTE_FLUSH_DELAY);
+    }
+
+    pub fn flush_ascii(&mut self) {
+        if self.ascii_deadline.is_none()
+            && !self.pending_paste.is_empty()
+            && self.pending_paste.is_ascii()
+            && (self.pending_erase == 0 || self.effective_rewrite() == RewriteMode::Backspace)
+        {
+            self.flush_pending();
+        }
     }
 
     /// Paste the accumulated burst via the clipboard, then schedule the
     /// delayed restore of the user's previous clipboard contents.
     fn flush_pending(&mut self) {
         let text = std::mem::take(&mut self.pending_paste);
+        let erase = std::mem::take(&mut self.pending_erase);
         self.paste_deadline = None;
-        if text.is_empty() {
+        self.ascii_deadline = None;
+        if text.is_empty() && erase == 0 {
             return;
         }
-        let gen = {
-            let mut st = self.paste_state.lock().unwrap();
-            if st.saved.is_none() && !self.took_selection {
-                // Only fetch while we do NOT own CLIPBOARD — once we do,
-                // arboard's get_text would dead-lock against ourselves.
-                st.saved = self
-                    .clipboard
-                    .as_mut()
-                    .and_then(|clip| clip.get_text().ok());
+        // Do not claim CLIPBOARD for an edit whose window already lost
+        // focus. Invalidate the old composition even if focus returns.
+        if let Some(xsel) = &self.xsel {
+            if (erase != 0 || !text.is_ascii()) && xsel.input_focus() != self.target {
+                self.target = None;
+                return;
             }
-            st.gen += 1;
-            st.gen
-        };
-        if self.paste_owned(&text) {
-            self.schedule_restore(gen);
+        }
+        if text.is_ascii() && text.chars().all(|ch| self.char_map.contains_key(&ch)) {
+            self.erase_visible(erase, !text.is_empty());
+            for ch in text.chars() {
+                self.type_char(ch);
+            }
+            return;
+        }
+        let saved = self.capture_clipboard();
+        if let Some(mut xsel) = self.xsel.take() {
+            let submitted = self.paste_owned(&mut xsel, &text, erase);
+            self.xsel = Some(xsel);
+            self.schedule_restore(saved, text);
+            if !submitted {
+                self.restore_clipboard();
+            }
             return;
         }
         let Some(clip) = self.clipboard.as_mut() else {
             // No clipboard available (headless) — fall back to hex input.
-            self.clear_saved(gen);
             for c in text.chars() {
                 self.unicode_seq(c);
             }
             return;
         };
         if clip.set_text(&text).is_err() {
-            self.clear_saved(gen);
             for c in text.chars() {
                 self.unicode_seq(c);
             }
@@ -379,7 +522,7 @@ impl Injector {
         self.key(KEY_LEFTCTRL, true);
         self.tap(47); // KEY_V
         self.key(KEY_LEFTCTRL, false);
-        self.schedule_restore(gen);
+        self.schedule_restore(saved, text);
         // Give the app a window to actually read the selection before the
         // next flush's set_text could overwrite it (arboard path only —
         // the owned-selection path already waited for the fetch).
@@ -390,53 +533,94 @@ impl Injector {
     /// served after Ctrl+V — ordering-safe on X11. Clipboard managers
     /// (Klipper) fetch right on ownership change, so we drain those
     /// requests BEFORE emitting Ctrl+V; a conversion arriving after V is
-    /// the app's paste. Returns false if no owned selection is available
-    /// (Wayland) or ownership failed.
-    fn paste_owned(&mut self, text: &str) -> bool {
-        let Some(mut xsel) = self.xsel.take() else {
+    /// likely to be the app's paste.
+    fn paste_owned(&mut self, xsel: &mut crate::xsel::XSel, text: &str, erase: usize) -> bool {
+        if xsel.set_text(text) {
+            // Only a new owner announcement triggers a history fetch.
+            xsel.wait_fetched(Duration::from_millis(40));
+            xsel.reset_fetched();
+        }
+        // The deadline, clipboard read and manager fetch can all outlive
+        // the target. Restore the clipboard but never edit a new field.
+        if xsel.input_focus() != self.target || xsel.owns_clipboard() != Some(true) {
+            self.target = None;
             return false;
-        };
-        xsel.set_text(text);
-        self.took_selection = true;
-        xsel.wait_fetched(Duration::from_millis(40));
-        // The drain above may have served a clipboard-manager fetch —
-        // reset so the post-V wait only completes on the app's own fetch.
-        xsel.reset_fetched();
+        }
+        self.erase_visible(erase, true);
         self.key(KEY_LEFTCTRL, true);
         self.tap(47); // KEY_V
         self.key(KEY_LEFTCTRL, false);
         // Wait for the app's fetch; bounded — a very slow app degrades to
         // the old timing rather than freezing input.
-        xsel.wait_fetched(PASTE_FETCH_WAIT);
-        self.xsel = Some(xsel);
+        let budget = if self.effective_rewrite() == RewriteMode::SelectOverwrite {
+            PASTE_FETCH_WAIT + SELECTION_STEP * erase.min(2) as u32
+        } else {
+            PASTE_FETCH_WAIT
+        };
+        if xsel.wait_fetched(budget) {
+            // Pace the completed paste like a key tap. GTK dispatches the
+            // text insertion asynchronously after the selection reply.
+            std::thread::sleep(TAP_PACING);
+        }
         true
     }
 
-    /// Drop the captured user clipboard when a flush never touched it
-    /// (fallback paths), keeping the state consistent for the next burst.
-    fn clear_saved(&mut self, gen: u64) {
-        let mut st = self.paste_state.lock().unwrap();
-        if st.gen == gen {
-            st.saved = None;
+    fn capture_clipboard(&mut self) -> Option<String> {
+        self.clipboard.as_ref()?;
+        let deadline = Instant::now() + CLIPBOARD_READ_BUDGET;
+        if let Some(xsel) = &self.xsel {
+            // Never ask arboard to fetch a selection only this thread can serve.
+            if xsel.owns_clipboard()? {
+                return self.restore.take().map(|r| r.saved);
+            }
+            let text = xsel.read_utf8(deadline);
+            if text.is_some() || Instant::now() >= deadline {
+                return text;
+            }
         }
-    }
-
-    fn schedule_restore(&mut self, gen: u64) {
-        let state = Arc::clone(&self.paste_state);
-        std::thread::spawn(move || {
-            std::thread::sleep(CLIPBOARD_RESTORE_DELAY);
-            let prev = {
-                let mut st = state.lock().unwrap();
-                if st.gen != gen {
-                    return; // a newer flush owns the pending restore
-                }
-                st.saved.take()
-            };
-            if let Some(prev) = prev {
-                if let Ok(mut clip) = arboard::Clipboard::new() {
-                    let _ = clip.set_text(prev);
+        if self.reader.is_none() {
+            self.reader = ClipboardReader::new();
+        }
+        let current = self
+            .reader
+            .as_ref()?
+            .read(deadline.saturating_duration_since(Instant::now()));
+        if self.xsel.is_none() {
+            if let Some(previous) = &self.restore {
+                if current.as_ref() == Some(&previous.pasted) {
+                    return self.restore.take().map(|r| r.saved);
                 }
             }
+        }
+        current
+    }
+
+    fn schedule_restore(&mut self, saved: Option<String>, pasted: String) {
+        self.restore = saved.map(|saved| Restore {
+            saved,
+            pasted,
+            deadline: Instant::now() + CLIPBOARD_RESTORE_DELAY,
         });
+    }
+
+    fn restore_clipboard(&mut self) {
+        let Some(restore) = self.restore.take() else {
+            return;
+        };
+        // A newer user copy always wins. Wayland has no X11 owner ID.
+        let unchanged = match &self.xsel {
+            Some(xsel) => xsel.owns_clipboard() == Some(true),
+            None => {
+                self.reader
+                    .as_ref()
+                    .and_then(|r| r.read(CLIPBOARD_READ_BUDGET))
+                    == Some(restore.pasted)
+            }
+        };
+        if unchanged {
+            if let Some(clip) = &mut self.clipboard {
+                let _ = clip.set_text(restore.saved);
+            }
+        }
     }
 }

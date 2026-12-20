@@ -57,14 +57,15 @@ impl Focus {
     }
 
     /// Identifier of the focused app (WM_CLASS res part / process-ish name).
-    /// Polls at most every `POLL_INTERVAL` and caches between calls.
-    pub fn active_app(&mut self) -> Option<&str> {
+    /// Keep the cached class unless focus moved or the refresh is due.
+    pub fn active_app(&mut self, focus_changed: bool) -> Option<&str> {
         match self {
             Focus::None => None,
             Focus::X11(f) => {
-                if f.last_poll
-                    .map(|t| t.elapsed() < POLL_INTERVAL)
-                    .unwrap_or(false)
+                if !focus_changed
+                    && f.last_poll
+                        .map(|t| t.elapsed() < POLL_INTERVAL)
+                        .unwrap_or(false)
                 {
                     return f.cached.as_deref();
                 }

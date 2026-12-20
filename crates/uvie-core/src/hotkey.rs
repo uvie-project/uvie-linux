@@ -46,6 +46,8 @@ pub fn key_name(code: u16) -> String {
         53 => "/".into(),
         57 => "Space".into(),
         c @ (59..=68) => format!("F{}", c - 58),
+        87 => "F11".into(),
+        88 => "F12".into(),
         c => format!("Key{c}"),
     }
 }
@@ -60,6 +62,7 @@ pub fn parse_key_name(name: &str) -> Option<u16> {
         "backspace" => return Some(14),
         "tab" => return Some(15),
         "enter" | "return" => return Some(28),
+        "kpenter" => return Some(96),
         "capslock" => return Some(58),
         "left" => return Some(105),
         "right" => return Some(106),
@@ -94,14 +97,13 @@ pub fn parse_key_name(name: &str) -> Option<u16> {
             _ => {}
         }
     }
-    if let Some(rest) = lower.strip_prefix('f') {
-        if let Ok(n) = rest.parse::<u16>() {
-            if (1..=12).contains(&n) {
-                return Some(58 + n);
-            }
-        }
+    // evdev puts NumLock and ScrollLock after F10, not F11 and F12.
+    match lower.strip_prefix('f')?.parse::<u16>().ok()? {
+        n @ 1..=10 => Some(58 + n),
+        11 => Some(87),
+        12 => Some(88),
+        _ => None,
     }
-    None
 }
 
 fn letter_to_code(c: char) -> Option<u16> {
@@ -134,8 +136,7 @@ pub fn format_hotkey(h: &Hotkey) -> String {
     parts.join("+")
 }
 
-/// Parse "Ctrl+Shift+Z" into a Hotkey. Unknown pieces are ignored; the
-/// last non-modifier token becomes the key.
+/// Reject the entire chord on a typo so "Crtl+Z" never captures bare Z.
 pub fn parse_hotkey(text: &str) -> Option<Hotkey> {
     let mut h = Hotkey {
         ctrl: false,
@@ -144,17 +145,16 @@ pub fn parse_hotkey(text: &str) -> Option<Hotkey> {
         key: 0,
     };
     let mut saw_key = false;
-    for token in text.split('+').map(|t| t.trim()).filter(|t| !t.is_empty()) {
+    for token in text.split('+').map(str::trim) {
         match token.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => h.ctrl = true,
-            "alt" => h.alt = true,
-            "shift" => h.shift = true,
-            _ => {
-                if let Some(code) = parse_key_name(token) {
-                    h.key = code;
-                    saw_key = true;
-                }
+            "ctrl" | "control" if !h.ctrl => h.ctrl = true,
+            "alt" if !h.alt => h.alt = true,
+            "shift" if !h.shift => h.shift = true,
+            _ if !saw_key => {
+                h.key = parse_key_name(token)?;
+                saw_key = true;
             }
+            _ => return None,
         }
     }
     saw_key.then_some(h)

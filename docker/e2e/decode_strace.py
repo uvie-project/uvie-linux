@@ -12,8 +12,8 @@ for line in open(path, errors="replace"):
     if "write(" not in line:
         continue
     # strace -xx hex-escapes the fd path too; match 24-byte-multiple writes
-    m = re.search(r'write\(\d+<[^>]*>, "((?:\\x[0-9a-fA-F]{2}|\\.|[^"])*)", (\d+)\)', line)
-    if not m:
+    m = re.search(r'write\(\d+<[^>]*>, "((?:\\x[0-9a-fA-F]{2}|\\.|[^"])*)", (\d+)\)\s+= (\d+)', line)
+    if not m or m[2] != m[3]:
         continue
     raw = m.group(1).encode().decode("unicode_escape").encode("latin-1")
     recs = [struct.unpack("qqHHi", raw[o:o + 24])
