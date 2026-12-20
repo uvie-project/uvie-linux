@@ -21,16 +21,14 @@ mod vdev;
 mod xsel;
 
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 
 use daemon::{Daemon, Msg};
-use tray::TrayShared;
 
 fn main() {
     let (tx, rx) = mpsc::channel::<Msg>();
-    let tray_shared = Arc::new(Mutex::new(TrayShared::default()));
+    let (tray_tx, tray_rx) = mpsc::channel();
 
-    let daemon = match Daemon::new(tx.clone(), tray_shared.clone()) {
+    let daemon = match Daemon::new(tx.clone(), tray_tx) {
         Ok(d) => d,
         Err(e) => {
             eprintln!(
@@ -42,6 +40,6 @@ fn main() {
         }
     };
 
-    tray::spawn_tray(tx, tray_shared);
+    tray::spawn_tray(tx, tray_rx);
     daemon.run(rx);
 }

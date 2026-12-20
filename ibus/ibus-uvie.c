@@ -40,6 +40,7 @@ struct _IBusUvieEngine {
     GString *preedit;
     UvieSettings cfg;
     UvieX11Focus focus;
+    guint held_toggle;
 };
 
 G_DEFINE_TYPE(IBusUvieEngine, ibus_uvie_engine, IBUS_TYPE_ENGINE)
@@ -121,14 +122,13 @@ static void ibus_uvie_engine_reset_state(IBusUvieEngine *uvie) {
 
 static void ibus_uvie_engine_reset(IBusEngine *engine) {
     IBusUvieEngine *uvie = (IBusUvieEngine *)engine;
+    uvie->held_toggle = 0;
     ibus_uvie_engine_commit_pending(uvie);
     ibus_engine_hide_preedit_text(engine);
 }
 
 static void ibus_uvie_engine_focus_out(IBusEngine *engine) {
-    IBusUvieEngine *uvie = (IBusUvieEngine *)engine;
-    ibus_uvie_engine_commit_pending(uvie);
-    ibus_engine_hide_preedit_text(engine);
+    ibus_uvie_engine_reset(engine);
 }
 
 static void ibus_uvie_engine_focus_in(IBusEngine *engine) {
@@ -140,6 +140,7 @@ static void ibus_uvie_engine_focus_in(IBusEngine *engine) {
 
 static void ibus_uvie_engine_enable(IBusEngine *engine) {
     IBusUvieEngine *uvie = (IBusUvieEngine *)engine;
+    uvie->held_toggle = 0;
     /* Re-read settings each activation — the settings window may have
      * written new values while the engine was off. */
     uvie_config_load(&uvie->cfg);
@@ -310,6 +311,12 @@ static gboolean ibus_uvie_engine_process_key_event(IBusEngine *engine,
     IBusUvieEngine *uvie = (IBusUvieEngine *)engine;
     UvieAction actions[16];
 
+    /* Repeats still belong to the shortcut after Ctrl or Shift is up. */
+    if (keycode != 0 && keycode == uvie->held_toggle) {
+        if (modifiers & IBUS_RELEASE_MASK)
+            uvie->held_toggle = 0;
+        return TRUE;
+    }
     if (modifiers & IBUS_RELEASE_MASK) {
         return FALSE;
     }
@@ -334,6 +341,7 @@ static gboolean ibus_uvie_engine_process_key_event(IBusEngine *engine,
 
     /* Vi/En toggle chord — swallowed, like the daemon's hotkey. */
     if (is_toggle_chord(&uvie->cfg, keycode, modifiers)) {
+        uvie->held_toggle = keycode;
         ibus_uvie_engine_commit_pending(uvie);
         uvie_dispatch_toggle_language(uvie->uvie);
         ibus_uvie_note_language(uvie, app);

@@ -68,6 +68,8 @@ int classifySym(FcitxKeySym sym, unsigned int *ch) {
     case FcitxKey_Delete:
     case FcitxKey_KP_Delete:
         return UVIE_KIND_FORWARD_DELETE;
+    default:
+        break;
     }
     // Home/End/Begin/Up/Down/Page/Insert (Left/Right, KP_Delete taken
     // above; KP_Delete slots into the range only after the switch).
@@ -104,6 +106,8 @@ int classifySym(FcitxKeySym sym, unsigned int *ch) {
     case FcitxKey_KP_Equal:
         *ch = '=';
         return UVIE_KIND_CHAR;
+    default:
+        break;
     }
     if (sym >= 0x20 && sym <= 0xFDFF) {
         *ch = sym;
@@ -154,8 +158,14 @@ public:
     }
 
     void keyEvent(KeyEvent &keyEvent) {
-        // Releases are host bookkeeping — only presses feed the
-        // dispatcher (ibus does the same via IBUS_RELEASE_MASK).
+        // Repeats still belong to the shortcut after Ctrl or Shift is up.
+        if (heldToggle_ && keyEvent.rawKey().code() == heldToggle_) {
+            if (keyEvent.isRelease()) {
+                heldToggle_ = 0;
+            }
+            keyEvent.filterAndAccept();
+            return;
+        }
         if (keyEvent.isRelease()) {
             return;
         }
@@ -184,6 +194,7 @@ public:
 
         // Vi/En toggle chord — swallowed, like the daemon's hotkey.
         if (isToggleChord(keyEvent)) {
+            heldToggle_ = keyEvent.rawKey().code();
             commitPending();
             uvie_dispatch_toggle_language(uvie_);
             engine_->noteLanguage(app_, uvie_dispatch_get_language(uvie_));
@@ -229,6 +240,11 @@ public:
         }
     }
 
+    void reset() {
+        heldToggle_ = 0;
+        commitPending();
+    }
+
     void commitPending() {
         if (!preedit_.empty()) {
             ic_->commitString(preedit_);
@@ -259,15 +275,17 @@ private:
     // an extra Super held means the chord belongs to the WM.
     bool isToggleChord(const KeyEvent &keyEvent) {
         const auto &cfg = engine_->config();
-        if (cfg.hotkey_key <= 0) {
+        if (cfg.hotkey_key <= 0 || cfg.hotkey_key > 767) {
             return false;
         }
         auto raw = keyEvent.rawKey();
-        // Key code encoding is frontend-dependent (xkb = evdev+8 on X11,
-        // raw evdev possible elsewhere) — accept both. Trade-off: the
-        // unused encoding can shadow a sibling physical key's chord.
+        // X11 sends XKB codes. Accepting evdev as well here would make
+        // Ctrl+Shift+J (XKB 44) trigger the default Z (evdev 44) shortcut.
         if (raw.code() != cfg.hotkey_key &&
             raw.code() != cfg.hotkey_key + 8) {
+            return false;
+        }
+        if (raw.code() == cfg.hotkey_key && ic_->display().rfind("x11:", 0) == 0) {
             return false;
         }
         auto s = raw.states();
@@ -326,6 +344,7 @@ private:
     ::UvieDispatcher *uvie_ = nullptr;
     std::string app_;
     std::string preedit_;
+    int heldToggle_ = 0;
     long long applied_settings_mtime_ = -1;
     long long applied_macros_mtime_ = -1;
 };
@@ -361,7 +380,7 @@ void UvieEngine::activate(const InputMethodEntry & /*entry*/,
 void UvieEngine::reset(const InputMethodEntry & /*entry*/,
                        InputContextEvent &event) {
     auto *state = event.inputContext()->propertyFor(&factory_);
-    state->commitPending();
+    state->reset();
 }
 
 void UvieEngine::deactivate(const InputMethodEntry &entry,

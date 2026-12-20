@@ -13,9 +13,10 @@ use uvie_core::{format_hotkey, parse_hotkey, InputMethod, MacroTable};
 slint::include_modules!();
 
 fn config_dir() -> std::path::PathBuf {
-    std::env::var("XDG_CONFIG_HOME")
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|| {
             std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config")
         })
         .join("uvie")
@@ -156,13 +157,23 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let mut s = settings.borrow_mut();
+            let shortcut = app.get_hotkey();
+            // Preserve an unchanged custom key code, even if it has no UI name.
+            if shortcut.as_str() != format_hotkey(&s.hotkey) {
+                let Some(hotkey) = parse_hotkey(&shortcut) else {
+                    app.set_page(0);
+                    app.set_hotkey_error(true);
+                    return;
+                };
+                s.hotkey = hotkey;
+            }
+            app.set_hotkey_error(false);
             s.enabled = app.get_enabled();
             s.input_method = match app.get_method() {
                 1 => InputMethod::Vni,
                 2 => InputMethod::SimpleTelex,
                 _ => InputMethod::Telex,
             };
-            s.hotkey = parse_hotkey(&app.get_hotkey()).unwrap_or(s.hotkey.clone());
             s.launch_at_login = app.get_launch_at_login();
             s.quick_start = app.get_quick_start();
             s.quick_telex = app.get_quick_telex();
@@ -181,10 +192,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 1 => RewriteMode::SelectOverwrite,
                 _ => RewriteMode::Backspace,
             };
-            if let Err(e) = s.save(&settings_path) {
+            let settings_result = s.save(&settings_path);
+            drop(s);
+            let macros_result = macros.borrow().save(&macros_path);
+            app.set_settings_save_error(settings_result.is_err());
+            app.set_macros_save_error(macros_result.is_err());
+            if let Err(e) = settings_result {
                 eprintln!("[uvie-ui] save settings: {e}");
             }
-            if let Err(e) = macros.borrow().save(&macros_path) {
+            if let Err(e) = macros_result {
                 eprintln!("[uvie-ui] save macros: {e}");
             }
         });

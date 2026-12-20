@@ -15,26 +15,38 @@
 set -u
 cd /work
 
-OUTDIR=/work/docker/e2e/out
-FEED_FIFO=/tmp/uvie-feed.fifo
-OUT=$OUTDIR/events.log
-TRACE=$OUTDIR/trace.log
-DAEMON_LOG=$OUTDIR/daemon.log
 EXPECTED=$(printf 'ch\xc3\xa0o vi\xe1\xbb\x87t \xc4\x91\xc6\xb0\xe1\xbb\xa3c ')
 
-rm -rf "$OUTDIR"
-mkdir -p "$OUTDIR"
 # Safety: the daemon grabs every keyboard it can open and this script traces
 # what it emits. Refuse to run where real input devices are visible (a
 # privileged container on a native Linux host), so physical keystrokes are
 # never grabbed or logged.
-if grep -q 'Handlers=.*event' /proc/bus/input/devices; then
+if [[ ! -r /proc/bus/input/devices ]] || grep -q 'Handlers=.*event' /proc/bus/input/devices || compgen -G '/dev/input/event*' >/dev/null; then
     echo "refusing to run: the kernel already lists input devices (real keyboards may be visible)" >&2
     exit 2
 fi
 
-rm -f "$FEED_FIFO"
-mkfifo "$FEED_FIFO"
+mkdir -p /work/docker/e2e/out || exit 1
+OUTDIR=$(mktemp -d /work/docker/e2e/out/run.XXXXXXXX) || exit 1
+OUT=$OUTDIR/events.log
+TRACE=$OUTDIR/trace.log
+DAEMON_LOG=$OUTDIR/daemon.log
+FEED_FIFO=$OUTDIR/feed.fifo
+mkfifo "$FEED_FIFO" || exit 1
+
+cleanup() {
+    # strace in command mode can ignore TERM while its child is alive.
+    if [[ -n ${DAEMON:-} ]]; then
+        kill -TERM -- "-$DAEMON" 2>/dev/null || true
+    fi
+    for pid in "${DAEMON:-}" "${FEEDER:-}" "${MKNODES:-}"; do
+        if [[ -n $pid ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+}
+trap cleanup EXIT
 
 # No udev in the container: mknod event nodes as devices appear.
 python3 docker/e2e/mknodes.py --watch > "$OUTDIR/mknodes.log" 2>&1 &
@@ -50,7 +62,7 @@ grep -A2 'UVie Test Keyboard' /proc/bus/input/devices || echo "TEST KEYBOARD MIS
 ls -l /dev/input/ || true
 
 echo "== starting daemon (under strace) =="
-strace -f -y -e trace=write -s 512 -xx -o "$TRACE" \
+setsid strace --kill-on-exit -f -y -e trace=write -s 512 -xx -o "$TRACE" \
     /cargo-target/release/uvie-inputd >"$DAEMON_LOG" 2>&1 &
 DAEMON=$!
 for i in $(seq 1 20); do
@@ -58,6 +70,11 @@ for i in $(seq 1 20); do
     sleep 0.5
 done
 grep -B2 -A6 'uvie virtual keyboard' /proc/bus/input/devices || echo "VDEV MISSING"
+msc=$(grep -A12 'uvie virtual keyboard' /proc/bus/input/devices | sed -n 's/^B: MSC=//p')
+if [[ -z $msc ]] || (( (16#$msc & 0x10) == 0 )); then
+    echo "virtual keyboard cannot relay miscellaneous events" >&2
+    exit 1
+fi
 sleep 1
 
 feed() {
@@ -71,17 +88,25 @@ feed() {
 }
 
 echo "== feeding chaof SPACE / vieetj SPACE / dduwowcj SPACE =="
+# Toggle to English and back. Repeats after releasing the modifiers
+# must not insert "zz" into the next word.
+printf '+ctrl +shift z -shift -ctrl +ctrl +shift +z -shift -ctrl ~z ~z -z ' >&3
 feed chaof
 feed vieetj
 feed dduwowcj
 sleep 2
 
-kill $DAEMON $FEEDER $MKNODES 2>/dev/null
 exec 3>&-
+cleanup
+trap - EXIT
 
 echo "== daemon log =="
 cat "$DAEMON_LOG"
-python3 docker/e2e/decode_strace.py "$TRACE" > "$OUT"
+python3 docker/e2e/decode_strace.py "$TRACE" > "$OUT" || exit 1
+if [[ $(grep -c 'type=4 code=4 value=458781$' "$OUT") != 4 ]]; then
+    echo "missing or duplicate MSC_SCAN on the two Z press/release pairs" >&2
+    exit 1
+fi
 echo "== vdev events ($OUT) =="
 cat "$OUT"
 echo "== verification =="

@@ -318,11 +318,26 @@ fn format_parse_hotkey_roundtrip() {
 
 #[test]
 fn parse_hotkey_rejects_modifier_only_and_empty() {
-    // "Ctrl+Shift" never sets a key -> None; unknown tokens are ignored.
     assert_eq!(parse_hotkey(""), None);
     assert_eq!(parse_hotkey("Ctrl+Shift"), None);
     assert_eq!(parse_hotkey("ctrl"), None);
     assert_eq!(parse_hotkey("Ctrl+nonsense"), None);
+}
+
+#[test]
+fn invalid_shortcuts_cannot_silently_capture_a_typing_key() {
+    for typo in ["Crtl+Z", "Super+Z", "Ctrl+X+Z", "Ctrl++Z", "Ctrl+Z+"] {
+        assert_eq!(parse_hotkey(typo), None, "{typo}");
+    }
+}
+
+#[test]
+fn function_shortcuts_skip_the_evdev_lock_keys() {
+    for (label, key) in [("F10", 68), ("F11", 87), ("F12", 88), ("KpEnter", 96)] {
+        let parsed = parse_hotkey(label).unwrap();
+        assert_eq!(parsed.key, key, "{label}");
+        assert_eq!(format_hotkey(&parsed), label);
+    }
 }
 
 // MARK: - Engine-pin smoke through the crate re-exports

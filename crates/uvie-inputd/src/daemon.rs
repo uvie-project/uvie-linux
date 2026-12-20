@@ -5,11 +5,10 @@
 //! so ordering is trivially correct. Reader threads and the tray feed in
 //! through a single channel.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::process;
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use evdev::{EventType, InputEvent};
 
@@ -26,7 +25,7 @@ use crate::focus::Focus;
 use crate::inject::Injector;
 use crate::keymap::Keymap;
 use crate::keys_linux;
-use crate::tray::{TrayCmd, TrayShared};
+use crate::tray::{TrayCmd, TrayState};
 
 /// Everything the daemon loop consumes.
 pub enum Msg {
@@ -37,6 +36,13 @@ pub enum Msg {
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(500);
 const HOTPLUG_INTERVAL: u32 = 4; // every 4th housekeeping tick ≈ 2 s
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Press {
+    Forwarded,
+    Composing,
+    Shortcut,
+}
+
 pub struct Daemon {
     dispatcher: Dispatcher,
     settings: Settings,
@@ -44,26 +50,21 @@ pub struct Daemon {
     keymap: Keymap,
     focus: Focus,
     pool: DevicePool,
-    /// Physical keys whose press we consumed — their release/repeat must be
-    /// swallowed too so apps never see a dangling release.
-    consumed: HashSet<(usize, u16)>,
-    /// Physical keys whose press we forwarded and whose release is still
-    /// pending. Releases are emitted only for these (a dangling release is
-    /// worse than none), and device teardown emits them all so apps don't
-    /// keep a phantom press.
-    down: HashSet<(usize, u16)>,
+    /// A repeat belongs to the original press, even after its modifiers
+    /// were released or the configured shortcut changed.
+    held: HashMap<(usize, u16), Press>,
     /// Currently-held physical modifier key codes, per source device.
     pressed_mods: HashSet<(usize, u16)>,
     current_app: Option<String>,
     memory: LanguageMemory,
     watch_settings: FileWatch,
     watch_macros: FileWatch,
-    tray_shared: Arc<Mutex<TrayShared>>,
+    tray_tx: Sender<TrayState>,
     housekeeping_tick: u32,
 }
 
 impl Daemon {
-    pub fn new(tx: Sender<Msg>, tray_shared: Arc<Mutex<TrayShared>>) -> std::io::Result<Self> {
+    pub fn new(tx: Sender<Msg>, tray_tx: Sender<TrayState>) -> std::io::Result<Self> {
         let settings = Settings::load(&config::settings_path());
         let macros = MacroTable::load(&config::macros_path());
         let memory = LanguageMemory::load(&config::memory_path());
@@ -87,19 +88,19 @@ impl Daemon {
             keymap,
             focus: Focus::connect(),
             pool: DevicePool::new(tx),
-            consumed: HashSet::new(),
-            down: HashSet::new(),
+            held: HashMap::new(),
             pressed_mods: HashSet::new(),
             current_app: None,
             memory,
             watch_settings: FileWatch::new(config::settings_path()),
             watch_macros: FileWatch::new(config::macros_path()),
-            tray_shared,
+            tray_tx,
             housekeeping_tick: 0,
         })
     }
 
     pub fn run(mut self, rx: Receiver<Msg>) -> ! {
+        self.refresh_tray();
         let grabbed = self.pool.rescan();
         if grabbed == 0 {
             eprintln!(
@@ -108,15 +109,28 @@ impl Daemon {
             );
         }
 
+        let mut next_housekeeping = Instant::now() + HOUSEKEEPING_INTERVAL;
         loop {
-            // Poll sooner while a clipboard-paste burst is pending so its
-            // ~150ms quiet-time flush lands on schedule.
-            let interval = if self.injector.has_pending() {
-                Duration::from_millis(50)
-            } else {
-                HOUSEKEEPING_INTERVAL
+            // A busy device can keep recv_timeout from ever timing out.
+            // Check deadlines between messages, not just on idle wakeups.
+            self.injector.flush_due();
+            if Instant::now() >= next_housekeeping {
+                self.housekeeping();
+                next_housekeeping = Instant::now() + HOUSEKEEPING_INTERVAL;
+            }
+            let message = match rx.try_recv() {
+                Ok(msg) => Ok(msg),
+                Err(_) => {
+                    // Flush normal ASCII as soon as the input queue empties.
+                    self.injector.flush_ascii();
+                    let deadline = self
+                        .injector
+                        .paste_deadline()
+                        .map_or(next_housekeeping, |paste| paste.min(next_housekeeping));
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                }
             };
-            match rx.recv_timeout(interval) {
+            match message {
                 Ok(Msg::Dev(DevMsg::Event(ev))) => self.on_event(ev.dev, &ev.event),
                 Ok(Msg::Dev(DevMsg::Gone(id))) => {
                     self.pool.remove(id);
@@ -127,7 +141,8 @@ impl Daemon {
                         process::exit(0);
                     }
                 }
-                Err(_) => self.housekeeping(),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => process::exit(0),
             }
             // Serve queued CLIPBOARD requests on every iteration — a
             // non-blocking poll. Running it only inside housekeeping
@@ -141,23 +156,23 @@ impl Daemon {
     // ------------------------------------------------------------------
 
     fn housekeeping(&mut self) {
-        self.injector.flush_due();
-        self.injector.pump_selection();
         self.housekeeping_tick += 1;
         if self.housekeeping_tick % HOTPLUG_INTERVAL == 0 {
             self.pool.rescan();
         }
-        if self.watch_settings.changed() {
-            self.reload_settings();
+        if let Some(settings) = self.watch_settings.reload() {
+            self.reload_settings(settings);
         }
-        if self.watch_macros.changed() {
-            self.dispatcher.macros = MacroTable::load(&config::macros_path());
+        if let Some(macros) = self.watch_macros.reload() {
+            self.dispatcher.macros = macros;
         }
         let _ = autostart_sync(&self.settings);
     }
 
-    fn reload_settings(&mut self) {
-        let new = Settings::load(&config::settings_path());
+    fn reload_settings(&mut self, new: Settings) {
+        if new.enabled != self.settings.enabled || new.input_method != self.settings.input_method {
+            self.dispatcher.reset();
+        }
         self.dispatcher.session.set_input_method(new.input_method);
         self.dispatcher.session.apply_options(engine_options(&new));
         self.dispatcher.macro_enabled = new.macro_enabled;
@@ -182,32 +197,40 @@ impl Daemon {
         match ev.value() {
             0 => self.on_release(dev, ev.code()),
             1 => self.on_press(dev, ev.code()),
-            // Key repeat: forwarded passes repeat through; consumed keys
-            // re-run dispatch so held letters keep feeding the engine —
-            // matches uvie-win where a held key repeats feed() via the hook.
-            2 if self.consumed.contains(&(dev, ev.code())) => {
-                self.dispatch_key(dev, ev.code(), true)
-            }
-            2 => self.forward_press(dev, ev.code(), true),
+            2 => match self.held.get(&(dev, ev.code())) {
+                Some(Press::Forwarded) => self.injector.emit_raw(EV_KEY, ev.code(), 2),
+                Some(Press::Composing) => {
+                    // Never forward an orphan repeat if dispatch now passes.
+                    self.dispatch_key(ev.code());
+                }
+                Some(Press::Shortcut) | None => {}
+            },
             _ => self.injector.forward(ev),
         }
     }
 
     fn on_release(&mut self, dev: usize, code: u16) {
+        let Some(press) = self.held.remove(&(dev, code)) else {
+            return;
+        };
         self.keymap.update(code, false);
         self.pressed_mods.remove(&(dev, code));
-        if self.consumed.remove(&(dev, code)) {
-            // The press was swallowed; the release must be too.
-            return;
-        }
-        // Only release keys the app actually saw go down — a dangling
-        // release is worse than none (e.g. a key held before the grab).
-        if self.down.remove(&(dev, code)) {
+        // All physical keyboards feed a single virtual device.
+        if press == Press::Forwarded && !self.forwarded_elsewhere(code) {
             self.injector.emit_raw(EV_KEY, code, 0);
         }
     }
 
+    fn forwarded_elsewhere(&self, code: u16) -> bool {
+        self.held
+            .iter()
+            .any(|(&(_, c), &press)| c == code && press == Press::Forwarded)
+    }
+
     fn on_press(&mut self, dev: usize, code: u16) {
+        if self.held.contains_key(&(dev, code)) {
+            return;
+        }
         // Update modifier/keymap state for this key before dispatching —
         // letters resolve against the already-held modifiers, so ordering
         // only matters for the modifiers themselves (which produce no char).
@@ -218,27 +241,33 @@ impl Daemon {
 
         // Toggle hotkey chord — exact modifiers only; an extra Super held
         // means the chord belongs to the WM, not to us.
-        if keys_linux::chord_matches(
-            &self.settings.hotkey,
-            code,
-            self.ctrl(),
-            self.alt(),
-            self.shift(),
-        ) && !self.win()
+        if self.settings.enabled
+            && keys_linux::chord_matches(
+                &self.settings.hotkey,
+                code,
+                self.ctrl(),
+                self.alt(),
+                self.shift(),
+            )
+            && !self.win()
         {
+            self.track_focus();
             self.toggle_language();
-            self.consumed.insert((dev, code));
+            self.refresh_tray();
+            self.held.insert((dev, code), Press::Shortcut);
             return;
         }
 
-        self.dispatch_key(dev, code, false);
+        let press = self.dispatch_key(code);
+        if press == Press::Forwarded && !self.forwarded_elsewhere(code) {
+            self.injector.emit_raw(EV_KEY, code, 1);
+        }
+        self.held.insert((dev, code), press);
     }
 
-    fn dispatch_key(&mut self, dev: usize, code: u16, is_repeat: bool) {
+    fn dispatch_key(&mut self, code: u16) -> Press {
         if !self.settings.enabled {
-            self.consumed.remove(&(dev, code));
-            self.forward_press(dev, code, is_repeat);
-            return;
+            return Press::Forwarded;
         }
 
         self.track_focus();
@@ -271,49 +300,29 @@ impl Daemon {
         match self.dispatcher.handle(key, &ctx) {
             Dispatch::Pass(plan) => {
                 self.injector.apply_plan(&plan);
-                self.forward_press(dev, code, is_repeat);
+                Press::Forwarded
             }
             Dispatch::Consume(plan) => {
                 self.injector.apply_plan(&plan);
-                if !is_repeat {
-                    self.consumed.insert((dev, code));
-                }
+                Press::Composing
             }
         }
-    }
-
-    /// Forward a press or repeat event for a key that was not consumed.
-    fn forward_press(&mut self, dev: usize, code: u16, is_repeat: bool) {
-        if is_repeat {
-            // A repeat only makes sense for a press the app saw — a repeat
-            // of a consumed press (hotkey, engine-absorbed letter) is an
-            // orphan the app can't interpret.
-            if !self.down.contains(&(dev, code)) {
-                return;
-            }
-        } else {
-            self.down.insert((dev, code));
-        }
-        self.injector
-            .emit_raw(EV_KEY, code, if is_repeat { 2 } else { 1 });
     }
 
     /// A device vanished (or its reader died): release every key the app
     /// still thinks is held and drop all bookkeeping for it.
     fn release_device_keys(&mut self, id: usize) {
         let mut held: Vec<u16> = self
-            .down
-            .iter()
+            .held
+            .keys()
             .filter(|(d, _)| *d == id)
             .map(|(_, c)| *c)
             .collect();
         held.sort_unstable();
         for code in held {
-            self.injector.emit_raw(EV_KEY, code, 0);
+            // Balance xkb's key-down even for keys we never forwarded.
+            self.on_release(id, code);
         }
-        self.down.retain(|(d, _)| *d != id);
-        self.consumed.retain(|(d, _)| *d != id);
-        self.pressed_mods.retain(|(d, _)| *d != id);
     }
 
     // ------------------------------------------------------------------
@@ -323,8 +332,12 @@ impl Daemon {
     /// Refresh the focused-app identity (X11 only) and swap in the
     /// remembered language when the focus actually changed.
     fn track_focus(&mut self) {
-        let app = self.focus.active_app().map(|s| s.to_string());
+        let changed = self.injector.focus_changed();
+        let app = self.focus.active_app(changed).map(|s| s.to_string());
         if app == self.current_app {
+            if changed {
+                self.dispatcher.reset();
+            }
             return;
         }
         if let Some(prev) = self.current_app.take() {
@@ -395,7 +408,6 @@ impl Daemon {
             InputLanguage::English => InputLanguage::Vietnamese,
         };
         self.dispatcher.set_language(next);
-        self.refresh_tray();
     }
 
     fn on_tray(&mut self, cmd: TrayCmd) -> bool {
@@ -403,10 +415,17 @@ impl Daemon {
             TrayCmd::ToggleEnabled => {
                 self.settings.enabled = !self.settings.enabled;
                 let _ = self.settings.save(&config::settings_path());
-                self.dispatcher.session.reset();
+                self.dispatcher.reset();
             }
-            TrayCmd::ToggleLanguage => self.toggle_language(),
+            TrayCmd::ToggleLanguage if self.settings.enabled => self.toggle_language(),
+            TrayCmd::SetLanguage(lang) if self.settings.enabled => {
+                self.dispatcher.set_language(lang);
+            }
+            TrayCmd::ToggleLanguage | TrayCmd::SetLanguage(_) => {}
             TrayCmd::SetMethod(m) => {
+                if self.settings.input_method != m {
+                    self.dispatcher.reset();
+                }
                 self.settings.input_method = m;
                 let _ = self.settings.save(&config::settings_path());
                 self.dispatcher.session.set_input_method(m);
@@ -428,12 +447,12 @@ impl Daemon {
         false
     }
 
-    fn refresh_tray(&mut self) {
-        if let Ok(mut shared) = self.tray_shared.lock() {
-            shared.enabled = self.settings.enabled;
-            shared.language = self.dispatcher.language;
-            shared.method = self.dispatcher.session.input_method();
-        }
+    fn refresh_tray(&self) {
+        let _ = self.tray_tx.send(TrayState {
+            enabled: self.settings.enabled,
+            language: self.dispatcher.language,
+            method: self.dispatcher.session.input_method(),
+        });
     }
 }
 
