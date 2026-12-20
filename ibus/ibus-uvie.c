@@ -348,13 +348,8 @@ static gboolean ibus_uvie_engine_process_key_event(IBusEngine *engine,
         return FALSE;
     }
 
-    /* Backspace with nothing mirrored: the app deletes committed text
-     * natively — drop the engine's view of it, like the old path. */
-    if (keyval == IBUS_KEY_BackSpace && uvie->preedit->len == 0 &&
-        !uvie_dispatch_is_composing(uvie->uvie)) {
-        return FALSE;
-    }
-
+    /* Even with empty preedit, dispatch Backspace to undo separator
+     * state before the app deletes the character natively. */
     unsigned int ch = 0;
     int kind = classify_keysym(keyval, &ch);
     unsigned int ctx = 0;

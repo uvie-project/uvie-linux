@@ -198,13 +198,8 @@ public:
         }
 
         auto sym = keyEvent.rawKey().sym();
-        // Backspace with nothing mirrored: the app deletes committed text
-        // natively — drop the engine's view of it.
-        if (sym == FcitxKey_BackSpace && preedit_.empty() &&
-            !uvie_dispatch_is_composing(uvie_)) {
-            return;
-        }
-
+        // Even with empty preedit, dispatch Backspace to undo separator
+        // state before the app deletes the character natively.
         unsigned int ch = 0;
         int kind = classifySym(sym, &ch);
         unsigned int ctx = 0;
