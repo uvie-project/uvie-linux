@@ -2,19 +2,19 @@ Origin: UVie Project
 Label: UVie
 Suite: stable
 Codename: stable
-Date: Fri, 11 Dec 2026 11:56:37 UTC
+Date: Sun, 20 Dec 2026 06:33:43 UTC
 Architectures: amd64
 Components: main
 Description: UVie Vietnamese IME for Linux
 MD5Sum:
- 71c994424989f336ec1b9ac483406270 2717 main/binary-amd64/Packages
- bf8fd105f2d336adb4955a96f6e9569c 1036 main/binary-amd64/Packages.gz
+ d2d471874ed630e41e01b6764442b78e 2717 main/binary-amd64/Packages
+ f5fcab98ea04f349baabfcce19f9e6d6 1038 main/binary-amd64/Packages.gz
  d7ad37429d163262cf3dec050ffdccc3 128 main/binary-amd64/Release
 SHA1:
- 50b7233e567d3950eeeb65cb5a52ad6bcb73c480 2717 main/binary-amd64/Packages
- 6106862bf88f6fb1b890af06541b666732abb5bc 1036 main/binary-amd64/Packages.gz
+ 58683bde9d12619b315ac982ebd8cf897632c428 2717 main/binary-amd64/Packages
+ ed355f5533c739afac07c24f01665e593c81fa84 1038 main/binary-amd64/Packages.gz
  621e5a83c923b014eaa5f4377a8b405760b7c481 128 main/binary-amd64/Release
 SHA256:
- 79ba154de3fea4223c87da6207ab2fadf8de897484b8830a786cb4ca7acc1df5 2717 main/binary-amd64/Packages
- 59daf3c17b33f69fc8e4f61ab6ec75789e17b94f5b59edc239344c49e8aaffe7 1036 main/binary-amd64/Packages.gz
+ 90ca15705e8d4e8443370e56180017b18aa887ea86669068acf039008314bb48 2717 main/binary-amd64/Packages
+ 8e3799b6b2f5fbb72f815c9f94d79eb6177210fb4b2c4edacd2cd7e5e1424b1f 1038 main/binary-amd64/Packages.gz
  4353b6272bd77dd18257ef62698caaccfae976c141c1fd85c4bb265c700a161d 128 main/binary-amd64/Release

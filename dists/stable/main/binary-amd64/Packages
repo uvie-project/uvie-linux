@@ -1,84 +1,84 @@
 Package: fcitx5-uvie
-Version: 1.3.4
+Version: 1.3.5
 Architecture: amd64
 Maintainer: UVie Project <xuanthu404@gmail.com>
 Depends: libuvie-ffi, fcitx5
 Recommends: uvie-ui
 Priority: optional
 Section: utils
-Filename: pool/main/f/fcitx5-uvie/fcitx5-uvie_1.3.4_amd64.deb
-Size: 15280
-SHA256: 33441d6a2a846b5a4afb94bd70e299f7bc39169093088f0c416694a85e864d36
-SHA1: 5c1221c8f77be08747e6cf8bcefe3efd2507a5e4
-MD5sum: 8772c8f7328d4940ffd1f3ef649fe87e
+Filename: pool/main/f/fcitx5-uvie/fcitx5-uvie_1.3.5_amd64.deb
+Size: 15312
+SHA256: 267999dbaf13b41c82dfd79dc7f1141945d30693f4cbb0a8908f0dabd7cc4aa4
+SHA1: e484c37a78d03c14000aa04f5a0f72d33547d983
+MD5sum: 0614608d4f84119c2560bee22518664d
 Description: UVie Vietnamese IME - Fcitx5 addon
 
 Package: ibus-uvie
-Version: 1.3.4
+Version: 1.3.5
 Architecture: amd64
 Maintainer: UVie Project <xuanthu404@gmail.com>
 Depends: libuvie-ffi, ibus (>= 1.5), libxcb1
 Recommends: uvie-ui
 Priority: optional
 Section: utils
-Filename: pool/main/i/ibus-uvie/ibus-uvie_1.3.4_amd64.deb
-Size: 10920
-SHA256: 3e492632cbfdcb78a76841ee69b7e72665dd0fb931115c0a22704aeec2973cdb
-SHA1: c27210826dd6ce8f5d66a0d21dd6b429e7288bc6
-MD5sum: f8547125488f7d07bb45271937d51387
+Filename: pool/main/i/ibus-uvie/ibus-uvie_1.3.5_amd64.deb
+Size: 10876
+SHA256: 178722542722b0d4250b2e44649710b50686508856cc1e4a663b7b93be827bae
+SHA1: cf13d4cf3fb0e36986d7258da3e110647960e700
+MD5sum: 72069d11cd4fcadd3a89c2cf5dbfd73d
 Description: UVie Vietnamese IME - IBus engine
 
 Package: libuvie-ffi
-Version: 1.3.4
+Version: 1.3.5
 Architecture: amd64
 Maintainer: UVie Project <xuanthu404@gmail.com>
 Priority: optional
 Section: utils
-Filename: pool/main/libu/libuvie-ffi/libuvie-ffi_1.3.4_amd64.deb
-Size: 488920
-SHA256: 62976083230072cc21fa3d61341008605c2eb38acfe7487cffd0c1e8e547adbc
-SHA1: 61060052d96b1799ee12bfceb20f46fa0b41c3c2
-MD5sum: 82e90f3837829c98722909695a9559a4
+Filename: pool/main/libu/libuvie-ffi/libuvie-ffi_1.3.5_amd64.deb
+Size: 488876
+SHA256: a95c4a24891ad9a35e1f42c0bd5de59ff1371cc0f4efa6481b7d7f54a649f187
+SHA1: cb9490317df25e20e6b9401405de42aeffe0505e
+MD5sum: b069f04eff718ac587437da56eb7c904
 Description: UVie Vietnamese input engine - shared FFI library
 
 Package: uvie
-Version: 1.3.4
+Version: 1.3.5
 Architecture: amd64
 Maintainer: UVie Project <xuanthu404@gmail.com>
 Depends: uvie-inputd, uvie-ui
 Priority: optional
 Section: utils
-Filename: pool/main/u/uvie/uvie_1.3.4_amd64.deb
+Filename: pool/main/u/uvie/uvie_1.3.5_amd64.deb
 Size: 596
-SHA256: 3ca98c2cd9c039f05263740092b2ddbf0001e13d86ef8e61574e9cbfa5e24288
-SHA1: 0587210499248de700cc4e2fad07ed0c63f2f79b
-MD5sum: ff1009a6e02700786f5e6d68f76545c2
+SHA256: 73c727ce5cad34baa24f99b7cba7099c617a1937fc62fd69f7f57344e313922d
+SHA1: 7ed606d8954c703f8ea37c3a872bed6eaff66e5c
+MD5sum: a3334140d03b0eb1db13c0269f9db373
 Description: UVie Vietnamese IME for Linux (daemon + settings UI)
 
 Package: uvie-inputd
-Version: 1.3.4
+Version: 1.3.5
 Architecture: amd64
 Maintainer: UVie Project <xuanthu404@gmail.com>
 Recommends: uvie-ui
 Priority: optional
 Section: utils
-Filename: pool/main/u/uvie-inputd/uvie-inputd_1.3.4_amd64.deb
-Size: 1799654
-SHA256: b5546122b431e8a6e17a26a3b1ca24e0006c414f14b15d7b5ee669c0b8990580
-SHA1: 6ced49193120658018b4ba6ba0d210d391402be4
-MD5sum: 0f42dfd3cc8a1ab4a19989714cf2132b
+Filename: pool/main/u/uvie-inputd/uvie-inputd_1.3.5_amd64.deb
+Size: 1800516
+SHA256: 8d644a0370047f15f4d2d1d09b3bc99114853c9f824719689c9e7fa5b75d53c1
+SHA1: 5b179b0e5d7d73ba19fb17f13439e0a74425b23f
+MD5sum: ed4171f5216df2648507cbb7b1be9d7c
 Description: UVie Vietnamese IME - evdev input daemon (standalone)
 
 Package: uvie-ui
-Version: 1.3.4
+Version: 1.3.5
 Architecture: amd64
 Maintainer: UVie Project <xuanthu404@gmail.com>
 Priority: optional
 Section: utils
-Filename: pool/main/u/uvie-ui/uvie-ui_1.3.4_amd64.deb
-Size: 7962064
-SHA256: 9bb42a1af4828daef39e35aa2677f4221ef15ae8514b8ca8aa47a6175ddb7fe8
-SHA1: dacf12beb9cc86c95ed1f1a0ecb6f8f7e42f3ab5
-MD5sum: ce60316f687374684c47733d48a6e3b3
+Filename: pool/main/u/uvie-ui/uvie-ui_1.3.5_amd64.deb
+Size: 7962410
+SHA256: 7097adcc93e1f10fa40d6bd40aba74c8be33af576a4b48c02579f1864744c400
+SHA1: 3c7c4c101c87a3244ab446894cd4ea3011011c38
+MD5sum: 4c1d24bdfaeeda6ebd9f35d5da453009
 Description: UVie Vietnamese IME - settings window
 
