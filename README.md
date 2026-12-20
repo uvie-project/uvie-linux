@@ -41,8 +41,8 @@ clipboard sau 400ms). Tuỳ chọn trong Cài đặt → Nâng cao.
 Engine pin - cả hai crate cùng một tag trong repo uvie-rs:
 
 ```toml
-uvie      = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.8" }
-uvie-host = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.8" }
+uvie      = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.9" }
+uvie-host = { git = "https://github.com/uvie-project/uvie-rs", tag = "v3.1.9" }
 ```
 
 ## Cài đặt
